@@ -4,9 +4,11 @@ import com.eventtix.dto.CreateOrderRequest;
 import com.eventtix.exception.ApiException;
 import com.eventtix.model.Event;
 import com.eventtix.model.OrderStatus;
+import com.eventtix.model.TicketAddition;
 import com.eventtix.model.TicketOrder;
 import com.eventtix.model.TicketType;
 import com.eventtix.repository.EventRepository;
+import com.eventtix.repository.TicketAdditionRepository;
 import com.eventtix.repository.TicketOrderRepository;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -24,18 +26,25 @@ public class TicketOrderService {
   public static final int DEFAULT_PAGE_SIZE = 10;
   public static final int MAX_PAGE_SIZE = 50;
   public static final int MIN_DAYS_BEFORE_CANCEL = 3;
+  public static final int MAX_ADDED_TICKETS = 6;
+  public static final int MAX_ADD_COUNT = 2;
+  public static final int FULL_PRICE_ADDED_TICKETS = 2;
+  public static final int ADDED_TICKET_DISCOUNT_PERCENT = 15;
   private static final List<OrderStatus> HOLDING_STATUSES = List.of(OrderStatus.PENDING, OrderStatus.PAID);
 
   private final TicketOrderRepository orderRepository;
   private final EventRepository eventRepository;
+  private final TicketAdditionRepository additionRepository;
   private final String configuredToday;
 
   public TicketOrderService(
       TicketOrderRepository orderRepository,
       EventRepository eventRepository,
+      TicketAdditionRepository additionRepository,
       @Value("${eventtix.today:2026-12-19}") String configuredToday) {
     this.orderRepository = orderRepository;
     this.eventRepository = eventRepository;
+    this.additionRepository = additionRepository;
     this.configuredToday = configuredToday;
   }
 
@@ -76,6 +85,12 @@ public class TicketOrderService {
   private TicketOrder findOrder(Long orderId) {
     return orderRepository.findById(orderId)
         .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Order not found"));
+  }
+
+  public Map<String, Object> getOrderDetail(Long orderId) {
+    TicketOrder order = findOrder(orderId);
+    List<TicketAddition> history = additionRepository.findByOrderIdOrderByIdAsc(orderId);
+    return Map.of("order", order, "history", history);
   }
 
   public List<Event> listEvents() {
@@ -180,5 +195,52 @@ public class TicketOrderService {
     }
     order.setStatus(OrderStatus.CANCELLED);
     return orderRepository.save(order);
+  }
+
+  @Transactional
+  public Map<String, Object> addTickets(Long orderId, Integer addedTickets) {
+    if (addedTickets == null || addedTickets < 1 || addedTickets > MAX_ADDED_TICKETS) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "addedTickets must be a whole number from 1 to 6");
+    }
+    TicketOrder order = findOrder(orderId);
+    if (order.getStatus() != OrderStatus.PENDING) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only PENDING orders can get more tickets");
+    }
+    Event event = order.getEvent();
+    LocalDate today = getToday();
+    if (!event.getEventDate().isAfter(today)) {
+      throw new ApiException(HttpStatus.CONFLICT, "The event takes place today or is already over");
+    }
+    if (order.getAddCount() >= MAX_ADD_COUNT) {
+      throw new ApiException(HttpStatus.CONFLICT, "Tickets can be added at most 2 times");
+    }
+    int heldTickets = countHeldTickets(event.getId(), order.getTicketType());
+    if (heldTickets + addedTickets > event.capacityFor(order.getTicketType())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Not enough " + order.getTicketType() + " seats left for this event");
+    }
+
+    int ticketPrice = event.priceFor(order.getTicketType());
+    int fullCount = Math.min(addedTickets, FULL_PRICE_ADDED_TICKETS);
+    int discountedCount = Math.max(0, addedTickets - FULL_PRICE_ADDED_TICKETS);
+    int discountedPrice = ticketPrice * (100 - ADDED_TICKET_DISCOUNT_PERCENT) / 100;
+    int fee = fullCount * ticketPrice + discountedCount * discountedPrice;
+
+    int oldQuantity = order.getQuantity();
+    order.setQuantity(oldQuantity + addedTickets);
+    order.setAddCount(order.getAddCount() + 1);
+    order.setAddedFee(order.getAddedFee() + fee);
+    TicketOrder saved = orderRepository.save(order);
+
+    TicketAddition addition = new TicketAddition();
+    addition.setOrderId(orderId);
+    addition.setOldQuantity(oldQuantity);
+    addition.setNewQuantity(oldQuantity + addedTickets);
+    addition.setAddedTickets(addedTickets);
+    addition.setFee(fee);
+    addition.setCreatedAt(today);
+    additionRepository.save(addition);
+
+    List<TicketAddition> history = additionRepository.findByOrderIdOrderByIdAsc(orderId);
+    return Map.of("order", saved, "fee", fee, "history", history);
   }
 }

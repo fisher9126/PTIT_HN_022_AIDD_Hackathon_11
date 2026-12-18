@@ -40,3 +40,17 @@ export async function cancelOrder(orderId) {
     })
   );
 }
+
+export async function fetchOrderDetail(orderId) {
+  return parseResponse(await fetch(`/api/orders/${orderId}`));
+}
+
+export async function addTickets(orderId, addedTickets) {
+  return parseResponse(
+    await fetch(`/api/orders/${orderId}/add-tickets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ addedTickets }),
+    })
+  );
+}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { cancelOrder, createOrder, fetchEvents, fetchHealth, fetchOrders } from "./api/ordersApi";
+import { addTickets, cancelOrder, createOrder, fetchEvents, fetchHealth, fetchOrderDetail, fetchOrders } from "./api/ordersApi";
 
 const INITIAL_FORM = {
   eventId: "1",
@@ -24,6 +24,9 @@ export default function App() {
   const [form, setForm] = useState(INITIAL_FORM);
   const [filters, setFilters] = useState({ status: "", ticketType: "", page: 1, size: 10 });
   const [banner, setBanner] = useState(null);
+  const [selectedOrder, setSelectedOrder] = useState(null);
+  const [additionHistory, setAdditionHistory] = useState([]);
+  const [addedTicketsInput, setAddedTicketsInput] = useState("1");
 
   async function refreshList(nextFilters = filters) {
     try {
@@ -66,6 +69,34 @@ export default function App() {
       const data = await cancelOrder(order.id);
       const refundNote = data.order.refundAmount > 0 ? ` (hoàn ${money(data.order.refundAmount)})` : "";
       setBanner({ type: "ok", text: `Đã huỷ đơn #${order.id}${refundNote}` });
+      await refreshList();
+      if (selectedOrder?.id === order.id) {
+        setSelectedOrder(data.order);
+      }
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleOpenOrderDetail(orderId) {
+    try {
+      const data = await fetchOrderDetail(orderId);
+      setSelectedOrder(data.order);
+      setAdditionHistory(data.history || []);
+      setAddedTicketsInput("1");
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleAddTickets(event) {
+    event.preventDefault();
+    if (!selectedOrder) return;
+    try {
+      const data = await addTickets(selectedOrder.id, Number(addedTicketsInput));
+      setSelectedOrder(data.order);
+      setAdditionHistory(data.history || []);
+      setBanner({ type: "ok", text: `Đã thêm vé cho đơn #${selectedOrder.id}, phí lần này: ${money(data.fee)}` });
       await refreshList();
     } catch (err) {
       setBanner({ type: "err", text: err.message });
@@ -148,6 +179,12 @@ export default function App() {
                 <td>
                   <button
                     className="secondary"
+                    onClick={() => handleOpenOrderDetail(order.id)}
+                  >
+                    Thêm vé / Lịch sử
+                  </button>
+                  <button
+                    className="secondary"
                     disabled={order.status === "CANCELLED"}
                     onClick={() => handleCancel(order)}
                   >
@@ -170,6 +207,65 @@ export default function App() {
           </button>
         </div>
       </div>
+
+      {selectedOrder && (
+        <div className="card">
+          <div className="filter-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <h3 style={{ margin: 0 }}>
+              Chi tiết đơn #{selectedOrder.id} – {selectedOrder.customerName} ({selectedOrder.ticketType})
+            </h3>
+            <button className="secondary" onClick={() => setSelectedOrder(null)}>Đóng</button>
+          </div>
+          <p className="meta" style={{ marginTop: 8 }}>
+            Trạng thái: <strong>{STATUS_LABELS[selectedOrder.status] || selectedOrder.status}</strong> ·
+            Số vé: <strong>{selectedOrder.quantity}</strong> ·
+            Số lần thêm: <strong>{selectedOrder.addCount}/2</strong> ·
+            Tiền vé gốc: <strong>{money(selectedOrder.ticketAmount)}</strong> ·
+            Phí thêm vé: <strong>{money(selectedOrder.addedFee)}</strong>
+          </p>
+
+          {selectedOrder.status === "PENDING" && (
+            <form className="filter-row" onSubmit={handleAddTickets}>
+              <label>
+                Số vé thêm (1–6){" "}
+                <input
+                  type="number"
+                  min="1"
+                  max="6"
+                  value={addedTicketsInput}
+                  onChange={(e) => setAddedTicketsInput(e.target.value)}
+                />
+              </label>
+              <button type="submit">Thêm vé</button>
+            </form>
+          )}
+
+          <h4>Lịch sử thêm vé</h4>
+          {additionHistory.length === 0 ? (
+            <p className="meta">Chưa có lần thêm vé nào được ghi nhận.</p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Lần</th><th>Ngày thêm</th><th>Trước</th><th>Thêm</th><th>Sau</th><th>Phí</th>
+                </tr>
+              </thead>
+              <tbody>
+                {additionHistory.map((item, idx) => (
+                  <tr key={item.id}>
+                    <td>{idx + 1}</td>
+                    <td>{item.createdAt}</td>
+                    <td>{item.oldQuantity}</td>
+                    <td>+{item.addedTickets}</td>
+                    <td>{item.newQuantity}</td>
+                    <td>{money(item.fee)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </div>
   );
 }
