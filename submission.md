@@ -3,7 +3,7 @@
 - **Mã đề:** 11
 - **Họ và tên:** Nguyễn Quang Huy
 - **Lớp:** PTIT_HN_022
-- **Link repository GitHub:** https://github.com/fisher9126/CNTT3_AIDD_Hackathon_01
+- **Link repository GitHub:** https://github.com/fisher9126/PTIT_HN_022_AIDD_Hackathon01
 - **Hệ điều hành:** macOS
 - **Phiên bản Java, Node.js:** Java `17.0.20.1` (OpenJDK Homebrew), Node.js `v22.18.0`
 
