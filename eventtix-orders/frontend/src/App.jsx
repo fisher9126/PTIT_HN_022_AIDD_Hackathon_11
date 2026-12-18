@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { addTickets, cancelOrder, createOrder, fetchEvents, fetchHealth, fetchOrderDetail, fetchOrders } from "./api/ordersApi";
+import { addTickets, cancelOrder, createOrder, fetchEvents, fetchHealth, fetchOrderDetail, fetchOrders, fetchSalesReport, payOrder } from "./api/ordersApi";
 
 const INITIAL_FORM = {
   eventId: "1",
@@ -27,6 +27,9 @@ export default function App() {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [additionHistory, setAdditionHistory] = useState([]);
   const [addedTicketsInput, setAddedTicketsInput] = useState("1");
+  const [discountCodeInput, setDiscountCodeInput] = useState("");
+  const [reportRange, setReportRange] = useState({ from: "2026-12-01", to: "2026-12-19" });
+  const [salesReport, setSalesReport] = useState(null);
 
   async function refreshList(nextFilters = filters) {
     try {
@@ -84,6 +87,7 @@ export default function App() {
       setSelectedOrder(data.order);
       setAdditionHistory(data.history || []);
       setAddedTicketsInput("1");
+      setDiscountCodeInput("");
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -98,6 +102,32 @@ export default function App() {
       setAdditionHistory(data.history || []);
       setBanner({ type: "ok", text: `Đã thêm vé cho đơn #${selectedOrder.id}, phí lần này: ${money(data.fee)}` });
       await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handlePayOrder(event) {
+    event.preventDefault();
+    if (!selectedOrder) return;
+    try {
+      const data = await payOrder(selectedOrder.id, discountCodeInput);
+      setSelectedOrder(data.order);
+      setBanner({
+        type: "ok",
+        text: `Đã thanh toán đơn #${selectedOrder.id}: thực thu ${money(data.order.finalAmount)} (giảm ${money(data.order.discount)})`,
+      });
+      await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleLoadReport(event) {
+    event.preventDefault();
+    try {
+      const data = await fetchSalesReport(reportRange.from, reportRange.to);
+      setSalesReport(data);
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -222,22 +252,44 @@ export default function App() {
             Số lần thêm: <strong>{selectedOrder.addCount}/2</strong> ·
             Tiền vé gốc: <strong>{money(selectedOrder.ticketAmount)}</strong> ·
             Phí thêm vé: <strong>{money(selectedOrder.addedFee)}</strong>
+            {selectedOrder.status === "PAID" && (
+              <>
+                {" "}· Mã: <strong>{selectedOrder.discountCode || "Không"}</strong> ·
+                Giảm: <strong>{money(selectedOrder.discount)}</strong> ·
+                Thực thu: <strong>{money(selectedOrder.finalAmount)}</strong> ·
+                Ngày TT: <strong>{selectedOrder.paidDate}</strong>
+              </>
+            )}
+            {selectedOrder.refundAmount > 0 && (
+              <> · Hoàn tiền: <strong>{money(selectedOrder.refundAmount)}</strong></>
+            )}
           </p>
 
           {selectedOrder.status === "PENDING" && (
-            <form className="filter-row" onSubmit={handleAddTickets}>
-              <label>
-                Số vé thêm (1–6){" "}
+            <div className="filter-row" style={{ flexWrap: "wrap", alignItems: "center" }}>
+              <form className="filter-row" style={{ marginBottom: 0 }} onSubmit={handleAddTickets}>
+                <label>
+                  Số vé thêm (1–6){" "}
+                  <input
+                    type="number"
+                    min="1"
+                    max="6"
+                    value={addedTicketsInput}
+                    onChange={(e) => setAddedTicketsInput(e.target.value)}
+                  />
+                </label>
+                <button type="submit">Thêm vé</button>
+              </form>
+
+              <form className="filter-row" style={{ marginBottom: 0 }} onSubmit={handlePayOrder}>
                 <input
-                  type="number"
-                  min="1"
-                  max="6"
-                  value={addedTicketsInput}
-                  onChange={(e) => setAddedTicketsInput(e.target.value)}
+                  placeholder="Mã giảm giá (VD: TIX10)"
+                  value={discountCodeInput}
+                  onChange={(e) => setDiscountCodeInput(e.target.value)}
                 />
-              </label>
-              <button type="submit">Thêm vé</button>
-            </form>
+                <button type="submit">Thanh toán</button>
+              </form>
+            </div>
           )}
 
           <h4>Lịch sử thêm vé</h4>
@@ -266,6 +318,47 @@ export default function App() {
           )}
         </div>
       )}
+
+      <div className="card">
+        <h3>Báo cáo bán vé</h3>
+        <form className="filter-row" style={{ alignItems: "center" }} onSubmit={handleLoadReport}>
+          <label>
+            Từ ngày{" "}
+            <input
+              type="date"
+              value={reportRange.from}
+              onChange={(e) => setReportRange({ ...reportRange, from: e.target.value })}
+            />
+          </label>
+          <label>
+            Đến ngày{" "}
+            <input
+              type="date"
+              value={reportRange.to}
+              onChange={(e) => setReportRange({ ...reportRange, to: e.target.value })}
+            />
+          </label>
+          <button type="submit">Xem báo cáo</button>
+        </form>
+        {salesReport && (
+          <table>
+            <thead>
+              <tr>
+                <th>Khoảng ngày</th><th>Số đơn đã thanh toán</th><th>Số đơn dùng mã</th><th>Tỷ lệ dùng mã</th><th>Doanh thu</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{salesReport.from} → {salesReport.to}</td>
+                <td>{salesReport.paidOrders}</td>
+                <td>{salesReport.discountedOrders}</td>
+                <td>{salesReport.discountRate}%</td>
+                <td>{money(salesReport.revenue)}</td>
+              </tr>
+            </tbody>
+          </table>
+        )}
+      </div>
     </div>
   );
 }

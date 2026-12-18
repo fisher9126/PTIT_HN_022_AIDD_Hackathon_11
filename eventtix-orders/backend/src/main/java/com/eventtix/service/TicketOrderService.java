@@ -11,6 +11,7 @@ import com.eventtix.repository.EventRepository;
 import com.eventtix.repository.TicketAdditionRepository;
 import com.eventtix.repository.TicketOrderRepository;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,6 +31,10 @@ public class TicketOrderService {
   public static final int MAX_ADD_COUNT = 2;
   public static final int FULL_PRICE_ADDED_TICKETS = 2;
   public static final int ADDED_TICKET_DISCOUNT_PERCENT = 15;
+  public static final String DISCOUNT_CODE_TIX10 = "TIX10";
+  public static final int TIX10_MIN_QUANTITY = 2;
+  public static final int TIX10_DISCOUNT_PERCENT = 10;
+  public static final int TIX10_MAX_DISCOUNT = 150000;
   private static final List<OrderStatus> HOLDING_STATUSES = List.of(OrderStatus.PENDING, OrderStatus.PAID);
 
   private final TicketOrderRepository orderRepository;
@@ -242,5 +247,85 @@ public class TicketOrderService {
 
     List<TicketAddition> history = additionRepository.findByOrderIdOrderByIdAsc(orderId);
     return Map.of("order", saved, "fee", fee, "history", history);
+  }
+
+  @Transactional
+  public TicketOrder payOrder(Long orderId, String rawDiscountCode) {
+    TicketOrder order = findOrder(orderId);
+    if (order.getStatus() != OrderStatus.PENDING) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only PENDING orders can be paid");
+    }
+    LocalDate today = getToday();
+    if (order.getEvent().getEventDate().isBefore(today)) {
+      throw new ApiException(HttpStatus.CONFLICT, "Cannot pay for an event that has already passed");
+    }
+
+    int subtotal = order.getTicketAmount() + order.getAddedFee();
+    String appliedCode = null;
+    int discount = 0;
+
+    if (rawDiscountCode != null && !rawDiscountCode.isBlank()) {
+      if (!DISCOUNT_CODE_TIX10.equals(rawDiscountCode)) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid discount code");
+      }
+      if (order.getQuantity() < TIX10_MIN_QUANTITY) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "TIX10 requires at least 2 tickets");
+      }
+      appliedCode = DISCOUNT_CODE_TIX10;
+      discount = Math.min(subtotal * TIX10_DISCOUNT_PERCENT / 100, TIX10_MAX_DISCOUNT);
+    }
+
+    order.setDiscountCode(appliedCode);
+    order.setDiscount(discount);
+    order.setFinalAmount(subtotal - discount);
+    order.setStatus(OrderStatus.PAID);
+    order.setPaidDate(today);
+    return orderRepository.save(order);
+  }
+
+  private LocalDate parseRequiredDate(String rawDate, String fieldName) {
+    if (rawDate == null || rawDate.isBlank()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, fieldName + " is required (YYYY-MM-DD)");
+    }
+    try {
+      return LocalDate.parse(rawDate);
+    } catch (DateTimeParseException ex) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, fieldName + " must be a valid date (YYYY-MM-DD)");
+    }
+  }
+
+  public Map<String, Object> getSalesReport(String rawFrom, String rawTo) {
+    LocalDate from = parseRequiredDate(rawFrom, "from");
+    LocalDate to = parseRequiredDate(rawTo, "to");
+    if (from.isAfter(to)) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "from must not be after to");
+    }
+
+    List<TicketOrder> paidOrdersInRange = orderRepository.findAllByOrderByIdAsc().stream()
+        .filter(o -> o.getStatus() == OrderStatus.PAID
+            && o.getPaidDate() != null
+            && !o.getPaidDate().isBefore(from)
+            && !o.getPaidDate().isAfter(to))
+        .toList();
+
+    int paidOrders = paidOrdersInRange.size();
+    int discountedOrders = (int) paidOrdersInRange.stream()
+        .filter(o -> o.getDiscount() > 0)
+        .count();
+    int discountRate = paidOrders == 0
+        ? 0
+        : (int) Math.round(discountedOrders * 100.0 / paidOrders);
+    int revenue = paidOrdersInRange.stream()
+        .mapToInt(TicketOrder::getFinalAmount)
+        .sum();
+
+    Map<String, Object> report = new LinkedHashMap<>();
+    report.put("from", from.toString());
+    report.put("to", to.toString());
+    report.put("paidOrders", paidOrders);
+    report.put("discountedOrders", discountedOrders);
+    report.put("discountRate", discountRate);
+    report.put("revenue", revenue);
+    return report;
   }
 }
